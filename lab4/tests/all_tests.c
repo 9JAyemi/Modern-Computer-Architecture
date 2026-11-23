@@ -36,6 +36,11 @@ int main(void) {
     // Test matrix_ops
     RUN_TEST(test_matmul_square_matrices);
     RUN_TEST(test_matmul_incompatible_dimensions);
+    RUN_TEST(test_matmul_thread_square_matrices);
+    RUN_TEST(test_matmul_thread_rectangular);
+    RUN_TEST(test_matmul_thread_incompatible_dimensions);
+    RUN_TEST(test_matmul_thread_fewer_rows_than_threads);
+    RUN_TEST(test_matmul_thread_matches_naive);
 
     return UNITY_END();
 }

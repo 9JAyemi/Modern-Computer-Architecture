@@ -21,27 +21,36 @@ void free_matrix(float **matrix, int rows) {
     free(matrix);
 }
 
-int main() {
+// Usage: ./matmul_naive [size] [reps]
+// Multiplies two random size x size matrices reps times with matmul() so that
+// the runtime of the program is dominated by the function under test.
+int main(int argc, char *argv[]) {
     srand(time(NULL));
-    int A_rows = 1300, A_cols = 1300, B_rows = 1300, B_cols = 1300;
-
-    if (A_cols != B_rows) {
-        printf("Matrix dimensions incompatible for multiplication.\n");
-        return 1;
-    }
+    int size = argc > 1 ? atoi(argv[1]) : 1300;
+    int reps = argc > 2 ? atoi(argv[2]) : 1;
+    int A_rows = size, A_cols = size, B_rows = size, B_cols = size;
 
     float **A = generate_random_matrix(A_rows, A_cols);
     float **B = generate_random_matrix(B_rows, B_cols);
+    float **C = NULL;
 
-    printf("Performing naive multiplication...\n");
-    float **C = matmul(A, B, A_rows, A_cols, B_rows, B_cols);
+    printf("Performing matmul (size %d, reps %d)...\n", size, reps);
+    for (int r = 0; r < reps; r++) {
+        C = matmul(A, B, A_rows, A_cols, B_rows, B_cols);
+        if (C == NULL) {
+            printf("matmul failed.\n");
+            return 1;
+        }
+        if (r < reps - 1) {
+            free_matrix(C, A_rows); // only keep the last result
+        }
+    }
 
     // Cleanup
     free_matrix(A, A_rows);
     free_matrix(B, B_rows);
-    free_matrix(C, A_rows);
+    if (C) free_matrix(C, A_rows); // C is NULL when reps == 0
 
-    printf("Naive multiplications completed.\n");
-
+    printf("matmul completed.\n");
     return 0;
 }

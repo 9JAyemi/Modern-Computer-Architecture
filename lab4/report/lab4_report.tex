@@ -1,0 +1,70 @@
+\documentclass[10pt]{article}
+\usepackage[margin=0.6in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{parskip}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\setlength{\parindent}{0pt}
+\setlist{nosep,leftmargin=1.2em}
+\setlength{\parskip}{4pt}
+
+\begin{document}
+\csname @@input\endcsname trial_stats.tex
+\begin{center}
+{\Large\textbf{ECE 5755 Lab 4: Multithreaded Matrix Multiplication}}\\[1pt]
+\small Intel Xeon Silver 4514Y (Sapphire Rapids, 2.6\,GHz under load), 8 Slurm cores, gcc 13.3 \texttt{-O0}, Top-down via \texttt{toplev.py}
+\end{center}
+\textbf{Name:} Abiola \hfill \textbf{NetID:} ab3394
+
+\section*{1. Implementation}
+\texttt{matmul\_thread} uses data parallelism over the output matrix. The $M$ rows of $C$ are split into $T$ contiguous, near-equal blocks (thread $t$ owns rows $\lfloor tM/T\rfloor$ to $\lfloor (t{+}1)M/T\rfloor{-}1$; $T$=\texttt{MATMUL\_NUM\_THREADS}=8, capped at $M$). The main thread allocates $C$, starts one \texttt{pthread} per block with \texttt{pthread\_create}, passing a struct with the shared pointers to A, B, C and the row range, and waits with \texttt{pthread\_join}. Threads only \emph{read} A and B and only \emph{write} their own rows of C, so no locks are needed. To rule out false sharing at block boundaries, each row of C is allocated with \texttt{posix\_memalign} on a 64-byte boundary and padded to a whole number of cache lines, so rows owned by different threads never share a line. Each worker uses the Lab~1 $i$-$j$-$k$ loop but accumulates into a local \texttt{sum} and stores \texttt{C[i][j]} once. The summation order is unchanged, so results are bit-identical to \texttt{matmul}. If \texttt{pthread\_create} fails, that block runs on the calling thread. New Unity tests (2$\times$2, 2$\times$3$\cdot$3$\times$2, incompatible sizes $\to$ \texttt{NULL}, fewer rows than threads, and $97{\times}53\cdot53{\times}131$ compared against \texttt{matmul}) all pass, and ThreadSanitizer reports no data races.
+
+\section*{2. Profiling process}
+\begin{itemize}
+\item \textbf{Program under test.} \texttt{perf/matmul\_naive.c} and \texttt{perf/matmul\_thread.c} build two random $N\times N$ matrices and call the kernel \texttt{reps} times (100 / 3 / 1 for $N$ = 256 / 1024 / 2048), with identical work for both. Running with reps $=0$ shows setup (\texttt{rand()}, allocation) costs 0.01 / 0.04 / 0.18\,s, under 5\% of every run, so the kernel dominates. The thread count is a compile-time macro, so one source builds $T$ = 1, 2, 4 and 8.
+\item \textbf{Cores.} Every run is inside \texttt{srun -p ece5755 -c 8}. Slurm's 8 CPUs are \emph{not} 0--7: they were CPUs 0,2,\dots,14, and their physical core IDs are scattered (CPU 2 = \texttt{S0-C10}, CPU 4 = \texttt{S0-C7}, \dots). \texttt{scripts/run\_perf.sh} reads the job's affinity list, pins a $T$-thread run to the first $T$ allocated CPUs with \texttt{taskset -c}, and builds toplev's \texttt{--core} mask for exactly those cores from \texttt{/sys/devices/system/cpu/cpu$N$/topology}. For $T$=8:\\
+{\small\texttt{toplev.py --core S0-C0,S0-C10,S0-C7,S0-C14,S0-C2,S0-C12,S0-C5,S0-C13 -l2 -v --no-desc --force-cpu spr \textbackslash\\ \hspace*{2em}taskset -c 0,2,4,6,8,10,12,14 ./thread8 N reps}}\\
+Naive \texttt{matmul} and $T$=1 use \texttt{taskset -c 0} and \texttt{--core S0-C0}. toplev aggregates the slots of the selected cores, so the breakdown is the average over the cores doing the work.
+\item \textbf{Runtime.} Separate runs under \texttt{/usr/bin/time} with the same pinning, using wall-clock \emph{real} time. The ratio user/real (Table~1) confirms that $T$ threads keep about $T$ cores busy. My jobs ran one at a time, so they never competed with each other (the node is shared, so other users' work still could). Every measurement in Figure~1 and Table~1 is the mean of \toplevTrials{} independent trials; \texttt{perf stat} counts and setup times are single runs, and per-iteration instruction counts come from \texttt{objdump}. Code is built at the Makefile default (\texttt{-O0}), as in Labs 1--2; raw outputs are in \texttt{perf\_results/}.
+\end{itemize}
+
+\section*{3. Results}
+\begin{center}
+\small
+\begin{minipage}{\linewidth}\centering
+\textbf{Table 1.} Wall-clock time of the whole program, mean $\pm$ std.\ dev.\ over \toplevTrials{} trials; parallel eff.\ $=t_{T=1}/(T\cdot t_T)$.\\[3pt]
+\begin{tabular}{@{}rlrrrrr@{}}
+\toprule
+$N$ & Implementation & real time (s) & s / call & user/real & speedup vs.\ \texttt{matmul} & parallel eff. \\
+\midrule
+\csname @@input\endcsname runtime_table.tex
+\bottomrule
+\end{tabular}\end{minipage}
+\end{center}
+\begin{center}
+\includegraphics[width=0.8\linewidth]{topdown.pdf}\\[-2pt]
+\small\textbf{Figure 1.} Top-down level 1--2 breakdown (\% of pipeline slots on the profiled cores), Lab~1 \texttt{matmul} vs.\ \texttt{matmul\_thread} with 1--8 threads, mean of \toplevTrials{} trials. Per-segment standard deviation across trials: median \toplevMedSd{}, max \toplevMaxSd{} percentage points.
+\end{center}
+
+\section*{4. Discussion}
+\textbf{Overall.} With 8 threads, \texttt{matmul\_thread} is 9.1$\times$, 11.2$\times$ and 12.8$\times$ faster than Lab~1 \texttt{matmul} at $N$ = 256, 1024 and 2048. This is more than the 8 cores alone can give, because the speedup combines two effects: the per-thread kernel is 1.22--1.68$\times$ faster than \texttt{matmul} on one core ($T$=1 rows), and threading then scales it 7.4--7.6$\times$ on 8 cores.
+
+\textbf{Single-core difference: why the faster kernel looks ``worse'' in Top-down.} \texttt{matmul\_thread} with $T$=1 shows \emph{more} Core\_Bound (42--46\%) and \emph{less} Retiring (51--57\%) than \texttt{matmul} (10--37\%, 56--86\%), yet it is faster. Top-down reports the \emph{fraction} of slots, not the amount of work. At \texttt{-O0}, \texttt{matmul}'s inner loop is 50 instructions (\texttt{objdump}), because it recomputes \texttt{C[i]}, \texttt{C[i][j]}, \texttt{A[i]} and \texttt{B[k]} from stack variables every iteration. The worker's loop is 28 instructions, because it keeps \texttt{A[i]} and \texttt{C[i]} in locals and \texttt{sum} replaces two address computations of \texttt{C[i][j]}. \texttt{perf stat} at $N$=1024 confirms this: 161.5 vs.\ 87.4 billion instructions. Both loops share the same loop-carried dependence chain: the accumulator lives on the stack, so each iteration is a store $\to$ store-to-load forward $\to$ \texttt{addss} $\to$ store, roughly 8--9 cycles of latency that out-of-order execution cannot overlap. The worker runs at 8.6 cycles per iteration, so this chain sets its speed. Its 28 instructions (IPC 3.1 on a 6-wide core) leave about half the slots idle, which toplev counts as Core\_Bound (execution ports waiting on a dependence, not on memory). \texttt{matmul} needs 12.7 cycles per iteration because its 50 instructions also have to issue; it reaches IPC 4.0 (66\% Retiring) but still takes 47\% more cycles. Fewer instructions on the same critical path give a shorter runtime, even though the slot breakdown looks less efficient.
+
+\textbf{Effect of input size.} At $N$=256, B (256\,KB) fits in the 2\,MB private L2, \texttt{matmul} is 86\% Retiring, and the worker gains only 1.22$\times$. At $N\geq1024$ the inner loop walks down a column of B: every iteration touches a new cache line (and a new page) and uses only 4 of its 64 bytes. B no longer fits in L2 (4\,MB at $N$=1024; 16\,MB at 2048), so these loads miss to L3. \texttt{matmul}'s Memory\_Bound rises from 0\% to 4.2\% to 6.0\%, and its Core\_Bound rises (10$\to$29$\to$37\%) as each step of its chain waits on a slower load. Per call it slows 9.4$\times$ from 1024 to 2048 for 8$\times$ the work. The worker is hurt less: Memory\_Bound is 1.2--2.6\%, and its time scales 8.2$\times$, so its advantage grows to 1.68$\times$. Its B loads do not depend on the \texttt{sum} chain, and with only 28 instructions per iteration the reorder buffer holds many more iterations ahead. The out-of-order core therefore issues the column loads early and hides their L2/L3 latency behind the 8--9-cycle chain.
+
+\textbf{Multithreading: why scaling is near-linear and the profile does not change.} For every $N$, the Top-down bars for $T$ = 1, 2, 4 and 8 are the same within noise. Each core executes the same instruction stream on different rows, and the threads do not interfere: (1) A and B are read-only, so their lines can sit in the \emph{Shared} state in all eight cores' private caches without coherence invalidations; (2) each thread writes only its own cache-line-padded rows of C, so the coherence protocol never moves a line between cores (no true or false sharing); (3) there is no synchronization except the final join; (4) the kernel is latency-bound in the core rather than bandwidth-bound, so eight cores together request about one 64\,B line every 8.6 cycles \emph{each}, mostly served by their own L2 and the shared 30\,MB L3, which is well within the uncore's bandwidth. Memory\_Bound therefore stays at 2--3\% for every thread count at $N$=2048, where A, B and C (48\,MB) exceed the L3, and no segment differs between trials by more than \toplevMaxSd{} points (std.\ dev.). The remaining efficiency loss is serial work (Amdahl's law). Matrix generation runs on one thread (0.18\,s at 2048), so the prediction $0.18 + (29.37 - 0.18)/8 = 3.83$\,s matches the measured 3.85\,s; the parallel part scales almost perfectly. At $N$=256 (93\%), each of the 100 calls also pays for creating and joining 8 threads and allocating C serially on the main thread, about 0.4\,ms per call against 6.4\,ms of work. At $N$=1024, $0.04 + (10.71-0.04)/8 = 1.37$\,s is predicted and 1.41\,s measured (95\%).
+
+\textbf{False sharing experiment.} To check that the row-block partition matters, \texttt{perf/false\_sharing.c} runs the Lab~1 kernel with 8 threads (accumulating into \texttt{C[i][j]} in memory every iteration, so stores are frequent) under two partitions at $N$=1024. Row-block (as in \texttt{matmul\_thread}) took 0.79\,s. Column-cyclic (thread $t$ owns columns $j\equiv t \bmod 8$, so the 16 floats in every line of C belong to 8 different threads) took 0.95\,s, \textbf{20\% slower} for identical arithmetic. Top-down (level 3, mean of 3 trials) shows the cause: Memory\_Bound rises from 1.7\% to 5.1\%, L3\_Bound from 1.5\% to 9.7\% of stalls, and Retiring falls from 61.6\% to 52.7\%. Each store must take the line in the Modified state, invalidating other cores' copies, so loads of \texttt{C[i][j]} that should hit in L1 fetch the line from another core via the L3.
+
+\section*{5. Issues and debugging}
+\begin{itemize}
+\item \textbf{Choosing the cores to profile.} The provided Makefile profiles only \texttt{S0-C0}, which misses 7 of the 8 cores a threaded run uses. The natural fix, \texttt{--core} for cores 0--7, is also wrong: \texttt{taskset -p} inside the job showed CPUs 0,2,\dots,14, and sysfs showed their core IDs are not in order. Either mask would count idle cores or miss busy ones. The script builds the mask from the job's affinity and sysfs, and logs both for every run.
+\item \textbf{Checking for races.} ThreadSanitizer aborted with ``unexpected memory mapping'' (an ASLR incompatibility); under \texttt{setarch -R} it ran and reported no races. Unit tests cover $M$ not divisible by $T$ and $M<T$, where off-by-one row bounds would show up.
+\item \textbf{Reading Top-down correctly.} The single-core profile of my faster kernel looked worse (higher Core\_Bound, lower Retiring) than the naive baseline. \texttt{perf stat} and \texttt{objdump} resolved it: the kernel retires 46\% fewer instructions on the same dependence chain, so Top-down percentages must be read alongside total cycles.
+\item \textbf{Code layout and noise.} In Lab~2, an edit to \texttt{main()} moved the hot loop and changed runtimes by up to 36\%. Here, a small edit to the perf drivers' \texttt{main()} part-way through data collection shifted \texttt{matmul} and \texttt{matmul\_worker} by 7 bytes (\texttt{nm}), so my first data set mixed two code layouts. I archived it and remeasured everything with binaries built once and checked by \texttt{md5sum} before every job (\texttt{perf\_results/binaries.md5}). In the remeasurement, every multithreaded run in timing trial 1 was slow (e.g.\ 2.10 vs.\ 1.39\,s at $N$=1024, 8 threads) while CPU (user) time was unchanged, so threads were waiting for cores, not doing extra work. Single-thread runs were unaffected. Slurm showed no other jobs, so the cause is unknown. I reran that trial (now within 0.06\,s of trials 2--3) and kept the discarded files in \texttt{perf\_results/discarded\_interference/}.
+\end{itemize}
+\section*{6. AI usage statement}
+The code for this lab (\texttt{matmul\_thread}, the tests, the perf drivers and the measurement scripts) and the drafting of this report were done with the assistance of an AI coding assistant (Claude Code, Anthropic). All code was compiled, tested and profiled on the course machines, and every number reported here comes from those runs (raw outputs in \texttt{perf\_results/}).
+\end{document}

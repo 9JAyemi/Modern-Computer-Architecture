@@ -1,0 +1,16 @@
+\begin{tabular}{lrrrrr}
+\toprule
+Configuration & Init (ms) & Forward (ms) & Total (ms) & Fwd speedup & Total speedup \\
+\midrule
+Baseline (gcc, -O0) & 1444 & 1272 & 2728 $\pm$ 12.5 & 1.0$\times$ & 1.0$\times$ \\
+Baseline, -O3 -march=native & 1239 & 520.1 & 1770 $\pm$ 9.0 & 2.4$\times$ & 1.5$\times$ \\
++ contiguous weights, scratch buffers & 1174 & 516.3 & 1694 $\pm$ 18.6 & 2.5$\times$ & 1.6$\times$ \\
++ batch tokens per weight row & 1146 & 515.0 & 1667 $\pm$ 9.3 & 2.5$\times$ & 1.6$\times$ \\
++ AVX-512 FMA kernel & 1146 & 40.8 & 1190 $\pm$ 5.7 & 31.2$\times$ & 2.3$\times$ \\
++ inlined rand() with jump-ahead & 166.7 & 41.3 & 212.0 $\pm$ 3.3 & 30.8$\times$ & 12.9$\times$ \\
++ huge pages (1 thread) & 153.8 & 42.1 & 199.0 $\pm$ 13.9 & 30.2$\times$ & 13.7$\times$ \\
++ OpenMP, 2 threads & 75.9 & 23.0 & 101.1 $\pm$ 1.6 & 55.3$\times$ & 27.0$\times$ \\
++ OpenMP, 4 threads & 51.8 & 14.5 & 67.5 $\pm$ 7.5 & 87.7$\times$ & 40.4$\times$ \\
++ OpenMP, 8 threads (final) & 42.5 & 13.3 & 56.6 $\pm$ 4.7 & 95.7$\times$ & 48.2$\times$ \\
+\bottomrule
+\end{tabular}

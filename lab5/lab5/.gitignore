@@ -1,0 +1,6 @@
+bin/
+vgcore.*
+gmon.out
+*.gcda
+*.gcno
+perf.data*

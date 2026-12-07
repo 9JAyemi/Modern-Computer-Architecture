@@ -1,0 +1,2 @@
+Predicted next token ID: 25135
+VERIFY_INIT: 0 / 155837952 weights differ from rand()

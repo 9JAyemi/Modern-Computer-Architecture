@@ -1,0 +1,497 @@
+        -:    0:Source:gpt2.c
+        -:    0:Graph:gpt2.gcno
+        -:    0:Data:gpt2.gcda
+        -:    0:Runs:1
+        -:    0:Programs:1
+        -:    1:#include <stdio.h>
+        -:    2:#include <stdlib.h>
+        -:    3:#include <math.h>
+        -:    4:#include <string.h>
+        -:    5:#include <time.h>
+        -:    6:
+        4:    7:static double now_sec(void) {
+        -:    8:    struct timespec ts;
+        4:    9:    clock_gettime(CLOCK_MONOTONIC, &ts);
+        4:   10:    return ts.tv_sec + ts.tv_nsec * 1e-9;
+        -:   11:}
+        -:   12:
+        -:   13:#define EPSILON 1e-5
+        -:   14:#define EMBEDDING_SIZE 768   // GPT-2 base model embedding size
+        -:   15:#define NUM_BLOCKS 12        // Number of transformer blocks in GPT-2 base model
+        -:   16:#define NUM_HEADS 12         // Number of attention heads
+        -:   17:#define HEAD_DIM (EMBEDDING_SIZE / NUM_HEADS) // Dimension of each attention head
+        -:   18:#define VOCAB_SIZE 50257     // GPT-2 vocabulary size
+        -:   19:#define MAX_POSITION_EMBEDDINGS 1024 // Maximum sequence length
+        -:   20:
+        -:   21:// Assuming MatmulType is defined elsewhere
+        -:   22:typedef enum { MATMUL_STANDARD, MATMUL_THREADED } MatmulType;
+        -:   23:
+        -:   24:// Define the necessary data structures
+        -:   25:typedef struct {
+        -:   26:    int batch_size;
+        -:   27:    int sequence_length;
+        -:   28:    int features;
+        -:   29:    float *data; // data[batch_size * sequence_length * features]
+        -:   30:} Tensor3D;
+        -:   31:
+        -:   32:typedef struct {
+        -:   33:    int rows;
+        -:   34:    int cols;
+        -:   35:    float *data; // data[rows * cols]
+        -:   36:} Tensor2D;
+        -:   37:
+        -:   38:typedef struct {
+        -:   39:    float **weights; // weights[fcOutputSize][fcInputSize]
+        -:   40:    float *biases;   // biases[fcOutputSize]
+        -:   41:    int fcInputSize;
+        -:   42:    int fcOutputSize;
+        -:   43:} LinearLayer;
+        -:   44:
+        -:   45:typedef struct {
+        -:   46:    LinearLayer q_mlp;
+        -:   47:    LinearLayer k_mlp;
+        -:   48:    LinearLayer v_mlp;
+        -:   49:    LinearLayer first_block_MLP;
+        -:   50:    LinearLayer second_block_MLP;
+        -:   51:} BlockWeights;
+        -:   52:
+        -:   53:typedef struct {
+        -:   54:    float **wpe;         // Positional embeddings
+        -:   55:    float **wte;         // Token embeddings
+        -:   56:    BlockWeights *blocks;
+        -:   57:    LinearLayer logits_mlp;
+        -:   58:} GPT2Weights;
+        -:   59:
+        -:   60:// Function prototypes
+        -:   61:float *linear(float *fcInput, float **weights, float *biases, int fcInputSize, int fcOutputSize);
+        -:   62:float **scaled_dot_product_attention(float **Q, float **K, float **V, int seqLength, int depth);
+        -:   63:float **matrix_add(float **x, float **y, int numRow, int numCol);
+        -:   64:float **norm(float **x, int seqLength, int features);
+        -:   65:float *gelu(float *x, int size);
+        -:   66:float **block(float **x, int seqLength, int embeddingSize, BlockWeights weights);
+        -:   67:float *model(int *tokens, int seqLength, GPT2Weights weights);
+        -:   68:int *positions_for(int *tokens, int seqLength, int past_length);
+        -:   69:
+        -:   70:// Implement the linear layer function
+      301:   71:float *linear(float *fcInput, float **weights, float *biases, int fcInputSize, int fcOutputSize) {
+      301:   72:    float *output = (float *)malloc(fcOutputSize * sizeof(float));
+   419198:   73:    for (int i = 0; i < fcOutputSize; i++) {
+   418897:   74:        output[i] = biases[i];
+428300113:   75:        for (int j = 0; j < fcInputSize; j++) {
+427881216:   76:            output[i] += fcInput[j] * weights[i][j];
+        -:   77:        }
+        -:   78:    }
+      301:   79:    return output;
+        -:   80:}
+        -:   81:
+        -:   82:// Implement the scaled dot-product attention
+      144:   83:float **scaled_dot_product_attention(float **Q, float **K, float **V, int seqLength, int depth) {
+        -:   84:    // Compute Q * K^T
+      144:   85:    float **scores = (float **)malloc(seqLength * sizeof(float *));
+      864:   86:    for (int i = 0; i < seqLength; i++) {
+      720:   87:        scores[i] = (float *)malloc(seqLength * sizeof(float));
+     4320:   88:        for (int j = 0; j < seqLength; j++) {
+     3600:   89:            float sum = 0.0;
+   234000:   90:            for (int k = 0; k < depth; k++) {
+   230400:   91:                sum += Q[i][k] * K[j][k];
+        -:   92:            }
+     3600:   93:            scores[i][j] = sum / sqrt(depth);
+        -:   94:        }
+        -:   95:    }
+        -:   96:
+        -:   97:    // Apply softmax to scores
+      144:   98:    float **attention_weights = (float **)malloc(seqLength * sizeof(float *));
+      864:   99:    for (int i = 0; i < seqLength; i++) {
+      720:  100:        attention_weights[i] = (float *)malloc(seqLength * sizeof(float));
+      720:  101:        float sum_exp = 0.0;
+     4320:  102:        for (int j = 0; j < seqLength; j++) {
+     3600:  103:            attention_weights[i][j] = exp(scores[i][j]);
+     3600:  104:            sum_exp += attention_weights[i][j];
+        -:  105:        }
+        -:  106:        // Normalize
+     4320:  107:        for (int j = 0; j < seqLength; j++) {
+     3600:  108:            attention_weights[i][j] /= sum_exp;
+        -:  109:        }
+        -:  110:    }
+        -:  111:
+        -:  112:    // Compute attention output
+      144:  113:    float **output = (float **)malloc(seqLength * sizeof(float *));
+      864:  114:    for (int i = 0; i < seqLength; i++) {
+      720:  115:        output[i] = (float *)malloc(depth * sizeof(float));
+    46800:  116:        for (int k = 0; k < depth; k++) {
+    46080:  117:            output[i][k] = 0.0;
+   276480:  118:            for (int j = 0; j < seqLength; j++) {
+   230400:  119:                output[i][k] += attention_weights[i][j] * V[j][k];
+        -:  120:            }
+        -:  121:        }
+        -:  122:    }
+        -:  123:
+        -:  124:    // Free intermediate allocations
+      864:  125:    for (int i = 0; i < seqLength; i++) {
+      720:  126:        free(scores[i]);
+      720:  127:        free(attention_weights[i]);
+        -:  128:    }
+      144:  129:    free(scores);
+      144:  130:    free(attention_weights);
+        -:  131:
+      144:  132:    return output;
+        -:  133:}
+        -:  134:
+        -:  135:// Implement matrix addition
+       24:  136:float **matrix_add(float **x, float **y, int numRow, int numCol) {
+       24:  137:    float **result = (float **)malloc(numRow * sizeof(float *));
+      144:  138:    for (int i = 0; i < numRow; i++) {
+      120:  139:        result[i] = (float *)malloc(numCol * sizeof(float));
+    92280:  140:        for (int j = 0; j < numCol; j++) {
+    92160:  141:            result[i][j] = x[i][j] + y[i][j];
+        -:  142:        }
+        -:  143:    }
+       24:  144:    return result;
+        -:  145:}
+        -:  146:
+        -:  147:// Implement layer normalization
+       24:  148:float **norm(float **x, int seqLength, int features) {
+       24:  149:    float **normalized = (float **)malloc(seqLength * sizeof(float *));
+      144:  150:    for (int i = 0; i < seqLength; i++) {
+      120:  151:        normalized[i] = (float *)malloc(features * sizeof(float));
+        -:  152:        // Compute mean and variance
+      120:  153:        float mean = 0.0;
+    92280:  154:        for (int j = 0; j < features; j++) {
+    92160:  155:            mean += x[i][j];
+        -:  156:        }
+      120:  157:        mean /= features;
+        -:  158:
+      120:  159:        float variance = 0.0;
+    92280:  160:        for (int j = 0; j < features; j++) {
+    92160:  161:            variance += (x[i][j] - mean) * (x[i][j] - mean);
+        -:  162:        }
+      120:  163:        variance /= features;
+        -:  164:
+        -:  165:        // Normalize
+    92280:  166:        for (int j = 0; j < features; j++) {
+    92160:  167:            normalized[i][j] = (x[i][j] - mean) / sqrt(variance + EPSILON);
+        -:  168:        }
+        -:  169:    }
+       24:  170:    return normalized;
+        -:  171:}
+        -:  172:
+        -:  173:// Implement the GELU activation function
+       60:  174:float *gelu(float *x, int size) {
+       60:  175:    float *output = (float *)malloc(size * sizeof(float));
+   184380:  176:    for (int i = 0; i < size; i++) {
+   184320:  177:        output[i] = 0.5 * x[i] * (1 + tanh(sqrt(2 / M_PI) * (x[i] + 0.044715 * x[i] * x[i] * x[i])));
+        -:  178:    }
+       60:  179:    return output;
+        -:  180:}
+        -:  181:
+        -:  182:// Function to compute positions
+        1:  183:int *positions_for(int *tokens, int seqLength, int past_length) {
+        1:  184:    int *positions = (int *)malloc(seqLength * sizeof(int));
+        6:  185:    for (int i = 0; i < seqLength; i++) {
+        5:  186:        positions[i] = past_length + i;
+        -:  187:    }
+        1:  188:    return positions;
+        -:  189:}
+        -:  190:
+        -:  191:// Implement the transformer block with multi-head attention
+       12:  192:float **block(float **x, int seqLength, int embeddingSize, BlockWeights weights) {
+        -:  193:    // Extract weights
+       12:  194:    LinearLayer q_mlp = weights.q_mlp;
+       12:  195:    LinearLayer k_mlp = weights.k_mlp;
+       12:  196:    LinearLayer v_mlp = weights.v_mlp;
+       12:  197:    LinearLayer first_block_MLP = weights.first_block_MLP;
+       12:  198:    LinearLayer second_block_MLP = weights.second_block_MLP;
+        -:  199:
+        -:  200:    // Apply layer normalization to x
+       12:  201:    float **normalized_x = norm(x, seqLength, embeddingSize);
+        -:  202:
+        -:  203:    // Allocate memory for Q, K, V
+       12:  204:    float **Q = (float **)malloc(seqLength * sizeof(float *));
+       12:  205:    float **K = (float **)malloc(seqLength * sizeof(float *));
+       12:  206:    float **V = (float **)malloc(seqLength * sizeof(float *));
+       72:  207:    for (int i = 0; i < seqLength; i++) {
+       60:  208:        Q[i] = linear(normalized_x[i], q_mlp.weights, q_mlp.biases, q_mlp.fcInputSize, q_mlp.fcOutputSize);
+       60:  209:        K[i] = linear(normalized_x[i], k_mlp.weights, k_mlp.biases, k_mlp.fcInputSize, k_mlp.fcOutputSize);
+       60:  210:        V[i] = linear(normalized_x[i], v_mlp.weights, v_mlp.biases, v_mlp.fcInputSize, v_mlp.fcOutputSize);
+        -:  211:    }
+        -:  212:
+        -:  213:    // Reshape Q, K, V for multi-head attention
+        -:  214:    // Q_heads[NUM_HEADS][seqLength][HEAD_DIM]
+       12:  215:    float ***Q_heads = (float ***)malloc(NUM_HEADS * sizeof(float **));
+       12:  216:    float ***K_heads = (float ***)malloc(NUM_HEADS * sizeof(float **));
+       12:  217:    float ***V_heads = (float ***)malloc(NUM_HEADS * sizeof(float **));
+      156:  218:    for (int h = 0; h < NUM_HEADS; h++) {
+      144:  219:        Q_heads[h] = (float **)malloc(seqLength * sizeof(float *));
+      144:  220:        K_heads[h] = (float **)malloc(seqLength * sizeof(float *));
+      144:  221:        V_heads[h] = (float **)malloc(seqLength * sizeof(float *));
+      864:  222:        for (int i = 0; i < seqLength; i++) {
+      720:  223:            Q_heads[h][i] = (float *)malloc(HEAD_DIM * sizeof(float));
+      720:  224:            K_heads[h][i] = (float *)malloc(HEAD_DIM * sizeof(float));
+      720:  225:            V_heads[h][i] = (float *)malloc(HEAD_DIM * sizeof(float));
+        -:  226:            // Copy the corresponding slice from Q, K, V
+      720:  227:            memcpy(Q_heads[h][i], &Q[i][h * HEAD_DIM], HEAD_DIM * sizeof(float));
+      720:  228:            memcpy(K_heads[h][i], &K[i][h * HEAD_DIM], HEAD_DIM * sizeof(float));
+      720:  229:            memcpy(V_heads[h][i], &V[i][h * HEAD_DIM], HEAD_DIM * sizeof(float));
+        -:  230:        }
+        -:  231:    }
+        -:  232:
+        -:  233:    // Apply attention on each head
+       12:  234:    float ***head_outputs = (float ***)malloc(NUM_HEADS * sizeof(float **));
+        -:  235:
+      156:  236:    for (int h = 0; h < NUM_HEADS; h++) {
+      144:  237:        head_outputs[h] = scaled_dot_product_attention(Q_heads[h], K_heads[h], V_heads[h], seqLength, HEAD_DIM);
+        -:  238:    }
+        -:  239:
+        -:  240:    // Concatenate the outputs from all heads
+       12:  241:    float **a = (float **)malloc(seqLength * sizeof(float *));
+       72:  242:    for (int i = 0; i < seqLength; i++) {
+       60:  243:        a[i] = (float *)malloc(embeddingSize * sizeof(float));
+      780:  244:        for (int h = 0; h < NUM_HEADS; h++) {
+      720:  245:            memcpy(&a[i][h * HEAD_DIM], head_outputs[h][i], HEAD_DIM * sizeof(float));
+        -:  246:        }
+        -:  247:    }
+        -:  248:
+        -:  249:    // Add residual connection
+       12:  250:    float **x_added = matrix_add(x, a, seqLength, embeddingSize);
+        -:  251:
+        -:  252:    // Apply layer normalization
+       12:  253:    float **normalized_x_added = norm(x_added, seqLength, embeddingSize);
+        -:  254:
+        -:  255:    // Allocate memory for m
+       12:  256:    float **m = (float **)malloc(seqLength * sizeof(float *));
+        -:  257:
+       72:  258:    for (int i = 0; i < seqLength; i++) {
+       60:  259:        float *hidden = linear(normalized_x_added[i], first_block_MLP.weights, first_block_MLP.biases,
+        -:  260:                               first_block_MLP.fcInputSize, first_block_MLP.fcOutputSize);
+       60:  261:        float *activated = gelu(hidden, first_block_MLP.fcOutputSize);
+       60:  262:        m[i] = linear(activated, second_block_MLP.weights, second_block_MLP.biases,
+        -:  263:                      second_block_MLP.fcInputSize, second_block_MLP.fcOutputSize);
+       60:  264:        free(hidden);
+       60:  265:        free(activated);
+        -:  266:    }
+        -:  267:
+        -:  268:
+        -:  269:    // Add residual connection
+       12:  270:    float **output = matrix_add(x_added, m, seqLength, embeddingSize);
+        -:  271:
+        -:  272:    // Free allocated memory
+       72:  273:    for (int i = 0; i < seqLength; i++) {
+       60:  274:        free(normalized_x[i]);
+       60:  275:        free(Q[i]);
+       60:  276:        free(K[i]);
+       60:  277:        free(V[i]);
+       60:  278:        free(normalized_x_added[i]);
+       60:  279:        free(m[i]);
+       60:  280:        free(x_added[i]);
+       60:  281:        free(a[i]);
+        -:  282:    }
+       12:  283:    free(normalized_x);
+       12:  284:    free(Q);
+       12:  285:    free(K);
+       12:  286:    free(V);
+       12:  287:    free(normalized_x_added);
+       12:  288:    free(m);
+       12:  289:    free(x_added);
+       12:  290:    free(a);
+        -:  291:
+        -:  292:    // Free memory for heads
+      156:  293:    for (int h = 0; h < NUM_HEADS; h++) {
+      864:  294:        for (int i = 0; i < seqLength; i++) {
+      720:  295:            free(Q_heads[h][i]);
+      720:  296:            free(K_heads[h][i]);
+      720:  297:            free(V_heads[h][i]);
+      720:  298:            free(head_outputs[h][i]);
+        -:  299:        }
+      144:  300:        free(Q_heads[h]);
+      144:  301:        free(K_heads[h]);
+      144:  302:        free(V_heads[h]);
+      144:  303:        free(head_outputs[h]);
+        -:  304:    }
+       12:  305:    free(Q_heads);
+       12:  306:    free(K_heads);
+       12:  307:    free(V_heads);
+       12:  308:    free(head_outputs);
+        -:  309:
+       12:  310:    return output;
+        -:  311:}
+        -:  312:
+        -:  313:// Implement the model function with positional embeddings
+        1:  314:float *model(int *tokens, int seqLength, GPT2Weights weights) {
+        -:  315:    // Compute positions
+        1:  316:    int past_length = 0; // Assuming no past tokens for simplicity
+        1:  317:    int *positions = positions_for(tokens, seqLength, past_length);
+        -:  318:
+        -:  319:    // Initialize h with embeddings
+        1:  320:    float **h = (float **)malloc(seqLength * sizeof(float *));
+        6:  321:    for (int i = 0; i < seqLength; i++) {
+        5:  322:        h[i] = (float *)malloc(EMBEDDING_SIZE * sizeof(float));
+        -:  323:        // Get word embeddings and add positional embeddings
+     3845:  324:        for (int j = 0; j < EMBEDDING_SIZE; j++) {
+     3840:  325:            h[i][j] = weights.wte[tokens[i]][j] + weights.wpe[positions[i]][j];
+        -:  326:        }
+        -:  327:    }
+        -:  328:
+        -:  329:    // Free positions
+        1:  330:    free(positions);
+        -:  331:
+        -:  332:    // Pass through transformer blocks
+       13:  333:    for (int i = 0; i < NUM_BLOCKS; i++) {
+       12:  334:        float **new_h = block(h, seqLength, EMBEDDING_SIZE, weights.blocks[i]);
+        -:  335:        // Free previous h
+       72:  336:        for (int j = 0; j < seqLength; j++) {
+       60:  337:            free(h[j]);
+        -:  338:        }
+       12:  339:        free(h);
+       12:  340:        h = new_h;
+        -:  341:    }
+        -:  342:
+        -:  343:    // Get logits for the last token
+        1:  344:    LinearLayer logits_mlp = weights.logits_mlp;
+        1:  345:    float *logits = linear(h[seqLength - 1], logits_mlp.weights, logits_mlp.biases, logits_mlp.fcInputSize, logits_mlp.fcOutputSize);
+        -:  346:
+        -:  347:    // Free h
+        6:  348:    for (int i = 0; i < seqLength; i++) {
+        5:  349:        free(h[i]);
+        -:  350:    }
+        1:  351:    free(h);
+        -:  352:
+        1:  353:    return logits;
+        -:  354:}
+        -:  355:
+       61:  356:void initialize_linear_layer(LinearLayer *layer, int inputSize, int outputSize) {
+       61:  357:    layer->fcInputSize = inputSize;
+       61:  358:    layer->fcOutputSize = outputSize;
+       61:  359:    layer->weights = (float **)malloc(outputSize * sizeof(float *));
+       61:  360:    layer->biases = (float *)malloc(outputSize * sizeof(float));
+   124046:  361:    for (int i = 0; i < outputSize; i++) {
+   123985:  362:        layer->weights[i] = (float *)malloc(inputSize * sizeof(float));
+   123985:  363:        layer->biases[i] = 0.0f; // Initialize biases to zero
+116578129:  364:        for (int j = 0; j < inputSize; j++) {
+116454144:  365:            layer->weights[i][j] = ((float)rand() / RAND_MAX) * 0.02f - 0.01f; // Random weights between -0.01 and 0.01
+        -:  366:        }
+        -:  367:    }
+       61:  368:}
+        -:  369:
+        1:  370:GPT2Weights initialize_weights() {
+        -:  371:    // Initialize GPT2Weights
+        -:  372:    GPT2Weights weights;
+        -:  373:
+        -:  374:    // Initialize token embeddings (wte)
+        1:  375:    weights.wte = (float **)malloc(VOCAB_SIZE * sizeof(float *));
+    50258:  376:    for (int i = 0; i < VOCAB_SIZE; i++) {
+    50257:  377:        weights.wte[i] = (float *)malloc(EMBEDDING_SIZE * sizeof(float));
+ 38647633:  378:        for (int j = 0; j < EMBEDDING_SIZE; j++) {
+ 38597376:  379:            weights.wte[i][j] = ((float)rand() / RAND_MAX) * 0.02f - 0.01f; // Random values between -0.01 and 0.01
+        -:  380:        }
+        -:  381:    }
+        -:  382:
+        -:  383:    // Initialize positional embeddings (wpe)
+        1:  384:    weights.wpe = (float **)malloc(MAX_POSITION_EMBEDDINGS * sizeof(float *));
+     1025:  385:    for (int i = 0; i < MAX_POSITION_EMBEDDINGS; i++) {
+     1024:  386:        weights.wpe[i] = (float *)malloc(EMBEDDING_SIZE * sizeof(float));
+   787456:  387:        for (int j = 0; j < EMBEDDING_SIZE; j++) {
+   786432:  388:            weights.wpe[i][j] = ((float)rand() / RAND_MAX) * 0.02f - 0.01f;
+        -:  389:        }
+        -:  390:    }
+        -:  391:
+        1:  392:    weights.blocks = (BlockWeights *)malloc(NUM_BLOCKS * sizeof(BlockWeights));
+       13:  393:    for (int b = 0; b < NUM_BLOCKS; b++) {
+        -:  394:        // Initialize Q, K, V linear layers using the helper function
+       12:  395:        initialize_linear_layer(&weights.blocks[b].q_mlp, EMBEDDING_SIZE, EMBEDDING_SIZE);
+       12:  396:        initialize_linear_layer(&weights.blocks[b].k_mlp, EMBEDDING_SIZE, EMBEDDING_SIZE);
+       12:  397:        initialize_linear_layer(&weights.blocks[b].v_mlp, EMBEDDING_SIZE, EMBEDDING_SIZE);
+        -:  398:
+        -:  399:        // Initialize MLP layers
+       12:  400:        int mlpHiddenSize = EMBEDDING_SIZE * 4; // MLP hidden size is typically 4x the embedding size
+       12:  401:        initialize_linear_layer(&weights.blocks[b].first_block_MLP, EMBEDDING_SIZE, mlpHiddenSize);
+       12:  402:        initialize_linear_layer(&weights.blocks[b].second_block_MLP, mlpHiddenSize, EMBEDDING_SIZE);
+        -:  403:    }
+        -:  404:
+        -:  405:    // Initialize logits_mlp
+        1:  406:    initialize_linear_layer(&weights.logits_mlp, EMBEDDING_SIZE, VOCAB_SIZE);
+        -:  407:
+        1:  408:    printf("GPT-2 Weights initialization complete.\n");
+        1:  409:    return weights;
+        -:  410:}
+        -:  411:
+        -:  412:// Function to free a LinearLayer
+       61:  413:void free_linear_layer(LinearLayer *layer) {
+   124046:  414:    for (int i = 0; i < layer->fcOutputSize; i++) {
+   123985:  415:        free(layer->weights[i]);
+        -:  416:    }
+       61:  417:    free(layer->weights);
+       61:  418:    free(layer->biases);
+       61:  419:}
+        -:  420:
+        -:  421:// Function to free GPT2Weights
+        1:  422:void free_weights(GPT2Weights *weights) {
+        -:  423:    // Free token embeddings
+    50258:  424:    for (int i = 0; i < VOCAB_SIZE; i++) {
+    50257:  425:        free(weights->wte[i]);
+        -:  426:    }
+        1:  427:    free(weights->wte);
+        -:  428:
+        -:  429:    // Free positional embeddings
+     1025:  430:    for (int i = 0; i < MAX_POSITION_EMBEDDINGS; i++) {
+     1024:  431:        free(weights->wpe[i]);
+        -:  432:    }
+        1:  433:    free(weights->wpe);
+        -:  434:
+        -:  435:    // Free transformer blocks
+       13:  436:    for (int b = 0; b < NUM_BLOCKS; b++) {
+        -:  437:        // Free Q, K, V linear layers
+       12:  438:        free_linear_layer(&weights->blocks[b].q_mlp);
+       12:  439:        free_linear_layer(&weights->blocks[b].k_mlp);
+       12:  440:        free_linear_layer(&weights->blocks[b].v_mlp);
+        -:  441:
+        -:  442:        // Free MLP layers
+       12:  443:        free_linear_layer(&weights->blocks[b].first_block_MLP);
+       12:  444:        free_linear_layer(&weights->blocks[b].second_block_MLP);
+        -:  445:    }
+        1:  446:    free(weights->blocks);
+        -:  447:
+        -:  448:    // Free logits_mlp
+        1:  449:    free_linear_layer(&weights->logits_mlp);
+        1:  450:}
+        -:  451:
+        -:  452:// Test case
+        1:  453:int main(int argc, char **argv) {
+        -:  454:    // Seed the random number generator
+        1:  455:    srand(42);
+        -:  456:
+        -:  457:    // Define sequence length and tokens
+        1:  458:    int seqLength = 5;
+        1:  459:    int tokens[] = { 10, 20, 30, 40, 50 }; // Example token IDs
+        -:  460:
+        1:  461:    double t0 = now_sec();
+        1:  462:    GPT2Weights weights = initialize_weights();
+        1:  463:    double t1 = now_sec();
+        -:  464:    // Run the model
+        1:  465:    float *logits = model(tokens, seqLength, weights);
+        1:  466:    double t2 = now_sec();
+        -:  467:
+        -:  468:    // Find the token with the highest logit value
+        1:  469:    int max_index = 0;
+        1:  470:    float max_value = logits[0];
+    50257:  471:    for (int i = 1; i < VOCAB_SIZE; i++) {
+    50256:  472:        if (logits[i] > max_value) {
+       11:  473:            max_value = logits[i];
+       11:  474:            max_index = i;
+        -:  475:        }
+        -:  476:    }
+        -:  477:
+        -:  478:    // It should be 25135
+        1:  479:    printf("Predicted next token ID: %d\n", max_index);
+        -:  480:
+        1:  481:    if (argc > 1) {  // dump logits for comparison against the optimized version
+    #####:  482:        FILE *f = fopen(argv[1], "wb");
+    #####:  483:        fwrite(logits, sizeof(float), VOCAB_SIZE, f);
+    #####:  484:        fclose(f);
+        -:  485:    }
+        -:  486:
+        1:  487:    free(logits);
+        1:  488:    free_weights(&weights);
+        1:  489:    double t3 = now_sec();
+        1:  490:    printf("TIMING init=%.4f forward=%.4f free=%.4f total=%.4f\n", t1 - t0, t2 - t1, t3 - t2, t3 - t0);
+        1:  491:    return 0;
+        -:  492:}

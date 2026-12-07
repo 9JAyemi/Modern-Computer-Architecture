@@ -1,0 +1,11 @@
+\begin{tabular}{lrrrrr}
+\toprule
+Configuration & Init (ms) & Forward (ms) & Total (ms) & Fwd speedup & Total speedup \\
+\midrule
+Final (all optimizations) & 42.5 & 13.3 & 56.6 $\pm$ 4.7 & 95.7$\times$ & 48.2$\times$ \\
+without token batching & 43.5 & 25.7 & 77.2 $\pm$ 16.6 & 49.5$\times$ & 35.3$\times$ \\
+without AVX-512 kernel & 42.7 & 76.9 & 129.0 $\pm$ 30.7 & 16.5$\times$ & 21.1$\times$ \\
+without inlined/parallel rand() & 1148 & 12.3 & 1162 $\pm$ 10.7 & 103.4$\times$ & 2.3$\times$ \\
+without huge pages & 43.3 & 13.5 & 58.6 $\pm$ 1.0 & 94.2$\times$ & 46.5$\times$ \\
+\bottomrule
+\end{tabular}

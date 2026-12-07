@@ -1,0 +1,30 @@
+Flat profile:
+
+Each sample counts as 0.01 seconds.
+  %   cumulative   self              self     total           
+ time   seconds   seconds    calls  ms/call  ms/call  name    
+ 81.02      0.17     0.17                             rng_fill
+ 19.06      0.21     0.04       24     1.67     1.67  linear_batched
+
+			Call graph
+
+
+granularity: each sample hit covers 2 byte(s) for 4.76% of 0.21 seconds
+
+index % time    self  children    called     name
+                                                 <spontaneous>
+[1]     81.0    0.17    0.00                 rng_fill [1]
+-----------------------------------------------
+                                  36             linear_batched [2]
+                0.04    0.00      24/24          model [3]
+[2]     19.0    0.04    0.00      24+36      linear_batched [2]
+                                  36             linear_batched [2]
+-----------------------------------------------
+                                                 <spontaneous>
+[3]     19.0    0.00    0.04                 model [3]
+                0.04    0.00      24/24          linear_batched [2]
+-----------------------------------------------
+
+Index by function name
+
+   [2] linear_batched          [1] rng_fill

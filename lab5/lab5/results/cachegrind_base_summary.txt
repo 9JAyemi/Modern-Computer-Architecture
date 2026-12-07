@@ -1,0 +1,25 @@
+==528900== Cachegrind, a high-precision tracing profiler
+==528900== Copyright (C) 2002-2017, and GNU GPL'd, by Nicholas Nethercote et al.
+==528900== Using Valgrind-3.22.0 and LibVEX; rerun with -h for copyright info
+==528900== Command: bin/gpt2_base
+==528900== 
+--528900-- warning: L3 cache found, using its data for the LL simulation.
+==528900== brk segment overflow in thread #1: can't grow to 0x4a51000
+==528900== (see section Limitations in user manual)
+==528900== NOTE: further instances of this message will not be shown
+==528900== 
+==528900== I refs:        27,822,828,464
+==528900== I1  misses:             1,730
+==528900== LLi misses:             1,706
+==528900== I1  miss rate:           0.00%
+==528900== LLi miss rate:           0.00%
+==528900== 
+==528900== D refs:        13,338,011,291  (11,492,156,862 rd   + 1,845,854,429 wr)
+==528900== D1  misses:        37,091,956  (    27,208,117 rd   +     9,883,839 wr)
+==528900== LLd misses:        17,367,814  (     7,538,008 rd   +     9,829,806 wr)
+==528900== D1  miss rate:            0.3% (           0.2%     +           0.5%  )
+==528900== LLd miss rate:            0.1% (           0.1%     +           0.5%  )
+==528900== 
+==528900== LL refs:           37,093,686  (    27,209,847 rd   +     9,883,839 wr)
+==528900== LL misses:         17,369,520  (     7,539,714 rd   +     9,829,806 wr)
+==528900== LL miss rate:             0.0% (           0.0%     +           0.5%  )

@@ -1,0 +1,46 @@
+Function 'main'
+Lines executed:88.00% of 25
+
+Function 'free_weights'
+Lines executed:100.00% of 16
+
+Function 'free_linear_layer'
+Lines executed:100.00% of 6
+
+Function 'initialize_weights'
+Lines executed:100.00% of 22
+
+Function 'initialize_linear_layer'
+Lines executed:100.00% of 11
+
+Function 'model'
+Lines executed:100.00% of 21
+
+Function 'block'
+Lines executed:100.00% of 78
+
+Function 'positions_for'
+Lines executed:100.00% of 5
+
+Function 'gelu'
+Lines executed:100.00% of 5
+
+Function 'norm'
+Lines executed:100.00% of 15
+
+Function 'matrix_add'
+Lines executed:100.00% of 7
+
+Function 'scaled_dot_product_attention'
+Lines executed:100.00% of 31
+
+Function 'linear'
+Lines executed:100.00% of 7
+
+Function 'now_sec'
+Lines executed:100.00% of 3
+
+File 'gpt2.c'
+Lines executed:98.81% of 252
+Creating 'gpt2.c.gcov'
+
